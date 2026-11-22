@@ -1313,16 +1313,29 @@ except ValueError:
 USE_CF_HEADER = os.environ.get("USE_CF_HEADER") == "1"
 
 
+def _is_public_ip(x):
+    try:
+        a = ipaddress.ip_address(str(x).strip().strip("[]"))
+        if a.version == 6 and a.ipv4_mapped:
+            a = a.ipv4_mapped
+        return a.is_global
+    except ValueError:
+        return False
+
+
 def client_ip():
+    """Real müştəri IP-si. Render-də X-Forwarded-For-un ən sağında Render-in daxili (10.x) IP-si durur,
+    ona görə sağdan sola gedib daxili/private ünvanları atırıq və ilk ictimai IP-ni götürürük.
+    Müştəri solda saxta IP yaza bilər, amma sağdan oxuduğumuz üçün o nəzərə alınmır."""
     h = request.headers
-    ip = None
     if USE_CF_HEADER and h.get("CF-Connecting-IP"):
-        ip = h.get("CF-Connecting-IP").strip()
-    elif TRUSTED_PROXIES:
+        return h.get("CF-Connecting-IP").strip()[:64]
+    if TRUSTED_PROXIES:
         parts = [p.strip() for p in h.get("X-Forwarded-For", "").split(",") if p.strip()]
-        if len(parts) >= TRUSTED_PROXIES:
-            ip = parts[-TRUSTED_PROXIES]   # sağdan sayırıq: soldakı hissəni müştəri saxtalaşdıra bilər
-    return (ip or request.remote_addr or "?")[:64]
+        for p in reversed(parts):
+            if _is_public_ip(p):
+                return p[:64]
+    return (request.remote_addr or "?")[:64]
 
 
 _RATE_LAST_PURGE = [0.0]
@@ -1668,6 +1681,7 @@ def api_guest_start():
     dbq("DELETE FROM users WHERE sub LIKE 'guest:%' AND created<?", (old,))
     dbq("INSERT INTO users(sub,name,created) VALUES(?,?,?)", (sub, name, now))
     dbq("INSERT INTO sessions(token,sub,created) VALUES(?,?,?)", (tok, sub, now))
+    log_login("qonaq", name, True)   # qonaq girişi admin panelə düşsün (IP + Blokla)
     return jsonify(token=tok, name=name)
 
 
