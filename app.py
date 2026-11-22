@@ -268,7 +268,6 @@ def api_join():
         _ensure_cv(r)
     with r["_cv"]:
         admit(r, pid)
-        log_room_entry(code)
         r.get("left", {}).pop(pid, None)
         r["peers"][pid] = now
         if not r["host"]:
@@ -1314,29 +1313,16 @@ except ValueError:
 USE_CF_HEADER = os.environ.get("USE_CF_HEADER") == "1"
 
 
-def _is_public_ip(x):
-    try:
-        a = ipaddress.ip_address(str(x).strip().strip("[]"))
-        if a.version == 6 and a.ipv4_mapped:
-            a = a.ipv4_mapped
-        return a.is_global
-    except ValueError:
-        return False
-
-
 def client_ip():
-    """Real müştəri IP-si. Render-də X-Forwarded-For-un ən sağında Render-in daxili (10.x) IP-si durur,
-    ona görə sağdan sola gedib daxili/private ünvanları atırıq və ilk ictimai IP-ni götürürük.
-    Müştəri solda saxta IP yaza bilər, amma sağdan oxuduğumuz üçün o nəzərə alınmır."""
     h = request.headers
+    ip = None
     if USE_CF_HEADER and h.get("CF-Connecting-IP"):
-        return h.get("CF-Connecting-IP").strip()[:64]
-    if TRUSTED_PROXIES:
+        ip = h.get("CF-Connecting-IP").strip()
+    elif TRUSTED_PROXIES:
         parts = [p.strip() for p in h.get("X-Forwarded-For", "").split(",") if p.strip()]
-        for p in reversed(parts):
-            if _is_public_ip(p):
-                return p[:64]
-    return (request.remote_addr or "?")[:64]
+        if len(parts) >= TRUSTED_PROXIES:
+            ip = parts[-TRUSTED_PROXIES]   # sağdan sayırıq: soldakı hissəni müştəri saxtalaşdıra bilər
+    return (ip or request.remote_addr or "?")[:64]
 
 
 _RATE_LAST_PURGE = [0.0]
@@ -1682,7 +1668,7 @@ def api_guest_start():
     dbq("DELETE FROM users WHERE sub LIKE 'guest:%' AND created<?", (old,))
     dbq("INSERT INTO users(sub,name,created) VALUES(?,?,?)", (sub, name, now))
     dbq("INSERT INTO sessions(token,sub,created) VALUES(?,?,?)", (tok, sub, now))
-    log_login("qonaq", name, True)   # qonaq girişi admin panelə düşsün (IP + Blokla)
+    log_login("qonaq", name + " (" + sub[len(GUEST_PREFIX):len(GUEST_PREFIX) + 6] + ")", True)   # admin paneldə IP görünsün
     return jsonify(token=tok, name=name)
 
 
@@ -4366,17 +4352,6 @@ def log_login(kind, email, ok):
         purge_logs()
     except Exception:
         pass   # jurnal xətası girişi pozmasın
-
-
-def log_room_entry(code):
-    """Otağa qoşulan hər kəsin (hesabsız qonaq da) IP-si admin panelə düşsün. Eyni IP + otaq üçün saatda bir dəfə."""
-    try:
-        ip = client_ip()
-        if not rate_hit("rjoin", ip + "|" + str(code), 1, 3600):
-            return
-        log_login("otaq", "otaq: " + str(code), True)
-    except Exception:
-        pass
 
 
 def log_visit():
