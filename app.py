@@ -268,6 +268,7 @@ def api_join():
         _ensure_cv(r)
     with r["_cv"]:
         admit(r, pid)
+        log_room_entry(code)
         r.get("left", {}).pop(pid, None)
         r["peers"][pid] = now
         if not r["host"]:
@@ -4365,6 +4366,17 @@ def log_login(kind, email, ok):
         purge_logs()
     except Exception:
         pass   # jurnal xətası girişi pozmasın
+
+
+def log_room_entry(code):
+    """Otağa qoşulan hər kəsin (hesabsız qonaq da) IP-si admin panelə düşsün. Eyni IP + otaq üçün saatda bir dəfə."""
+    try:
+        ip = client_ip()
+        if not rate_hit("rjoin", ip + "|" + str(code), 1, 3600):
+            return
+        log_login("otaq", "otaq: " + str(code), True)
+    except Exception:
+        pass
 
 
 def log_visit():
