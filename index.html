@@ -13828,5 +13828,33 @@ async function callPending(){
 #dchatsh #dcin:focus{box-shadow:inset 0 0 0 2px #d4a52e}
 #dchatsh .dcsend{padding:0 20px;border-radius:16px;background:#d4a52e;color:#1b1405;font-weight:800}
 </style>
+<!-- Arxa plan mahnısı -->
+<style>
+#bgm-btn{position:fixed;right:14px;bottom:calc(14px + env(safe-area-inset-bottom,0px));z-index:9999;width:44px;height:44px;border-radius:50%;
+  background:var(--rose-deep,#e8567d);color:#fff;font-size:18px;display:grid;place-items:center;box-shadow:0 6px 20px rgba(0,0,0,.5)}
+#bgm-btn[data-on="0"]{background:#37204a;opacity:.85}
+</style>
+<audio id="bgm" src="music.m4a" loop preload="auto"></audio>
+<button id="bgm-btn" type="button" aria-label="Musiqi" data-on="0"><i class="fa-solid fa-music"></i></button>
+<script>
+(function(){
+  var a=document.getElementById('bgm'), b=document.getElementById('bgm-btn');
+  a.volume=0.3; /* 0 - 1 arası səs səviyyəsi */
+  var wantOn=true;
+  try{ wantOn = localStorage.getItem('bgm')!=='off'; }catch(e){}
+  function ui(){ b.dataset.on = a.paused ? '0' : '1'; b.innerHTML = '<i class="fa-solid '+(a.paused?'fa-volume-xmark':'fa-music')+'"></i>'; }
+  function play(){ a.play().then(ui).catch(function(){}); }
+  b.onclick=function(e){
+    e.stopPropagation();
+    if(a.paused){ wantOn=true; play(); } else { wantOn=false; a.pause(); }
+    try{ localStorage.setItem('bgm', wantOn?'on':'off'); }catch(_){}
+    ui();
+  };
+  /* brauzerlər avtomatik səsə icazə vermir, ona görə ilk toxunuşda başlayır */
+  function first(){ if(wantOn && a.paused) play(); document.removeEventListener('pointerdown',first,true); }
+  document.addEventListener('pointerdown',first,true);
+  a.addEventListener('play',ui); a.addEventListener('pause',ui); ui();
+})();
+</script>
 </body>
 </html>
