@@ -1052,201 +1052,6 @@ def api_tourney_delete():
     return jsonify(ok=True)
 
 
-# ---------------------------------------------------------------
-#  Premium abunəlik + Kapital Bank (Birbank) kartla ödəniş
-#  Mühit dəyişənləri (bankla müqavilədən sonra bank verir):
-#    KAPITAL_USERNAME, KAPITAL_PASSWORD   - merchant giriş məlumatları (yalnız serverdə!)
-#    KAPITAL_ENV = test | prod            - standart test (txpgtst.kapitalbank.az)
-#    SITE_URL = https://saytin.az         - ödənişdən sonra istifadəçi bura qayıdır
-#    PRICE_MONTH (4.99), PRICE_YEAR (39.99)  - AZN
-#    PREMIUM_DM_VIDEO_MB (200)            - premium üçün şəxsi mesajda video limiti
-#  Bunlar yoxdursa Premium bölməsi görünür, amma "Kartla ödə" söndürülü qalır.
-#  Premium əl ilə də verilə bilər: POST /api/admin/premium/grant {username, days}
-# ---------------------------------------------------------------
-PREMIUM_DM_VIDEO = int(os.environ.get("PREMIUM_DM_VIDEO_MB", "200")) * 1024 * 1024
-PREMIUM_FAVS = 1000
-
-
-def _prem_plans():
-    def px(k, d):
-        try:
-            return "%.2f" % float(os.environ.get(k, d))
-        except ValueError:
-            return d
-    return {"month": dict(id="month", days=30, price=px("PRICE_MONTH", "4.99"), label="1 ay"),
-            "year": dict(id="year", days=365, price=px("PRICE_YEAR", "39.99"), label="1 il")}
-
-
-def kapital_ready():
-    return bool(os.environ.get("KAPITAL_USERNAME") and os.environ.get("KAPITAL_PASSWORD") and os.environ.get("SITE_URL"))
-
-
-def _kapital_base():
-    return "https://e-commerce.kapitalbank.az" if os.environ.get("KAPITAL_ENV", "test") == "prod" else "https://txpgtst.kapitalbank.az"
-
-
-def _kapital_auth():
-    return (os.environ.get("KAPITAL_USERNAME", ""), os.environ.get("KAPITAL_PASSWORD", ""))
-
-
-def _prem_init():
-    with DBL:
-        c = sqlite3.connect(DB_PATH, timeout=10)
-        try:
-            c.executescript("""
-CREATE TABLE IF NOT EXISTS premium(sub TEXT PRIMARY KEY, until REAL NOT NULL);
-CREATE TABLE IF NOT EXISTS pay_orders(id TEXT PRIMARY KEY, sub TEXT NOT NULL, plan TEXT NOT NULL, amount TEXT NOT NULL,
-  bank_id TEXT, bank_pw TEXT, status TEXT NOT NULL DEFAULT 'pending', created REAL NOT NULL, paid REAL);
-CREATE INDEX IF NOT EXISTS pay_sub ON pay_orders(sub, created);
-""")
-            c.commit()
-        finally:
-            c.close()
-
-
-_prem_init()
-
-
-def prem_until(sub):
-    try:
-        r = dbq("SELECT until FROM premium WHERE sub=?", (sub,), one=True)
-        return float(r["until"]) if r and r["until"] > time.time() else 0.0
-    except Exception:
-        return 0.0
-
-
-def is_premium(sub):
-    return bool(sub) and (prem_until(sub) > 0 or is_owner(sub))
-
-
-def prem_info(sub):
-    u = prem_until(sub)
-    return dict(active=bool(u) or is_owner(sub), until=u)
-
-
-def _prem_extend(c, sub, days):
-    """Açıq bağlantı ilə (DBL tutulu halda) müddəti uzadır; days<=0 premiumu silir."""
-    if days <= 0:
-        c.execute("DELETE FROM premium WHERE sub=?", (sub,))
-        return
-    row = c.execute("SELECT until FROM premium WHERE sub=?", (sub,)).fetchone()
-    base = max(time.time(), row[0] if row else 0)
-    c.execute("INSERT OR REPLACE INTO premium(sub,until) VALUES(?,?)", (sub, base + days * 86400))
-
-
-def _prem_grant(oid):
-    """Ödənilmiş sifarişi YALNIZ BİR DƏFƏ premiuma çevirir (təkrar yoxlama müddəti ikiqat artırmasın)."""
-    with DBL:
-        c = sqlite3.connect(DB_PATH, timeout=10)
-        try:
-            cur = c.execute("UPDATE pay_orders SET status='paid', paid=? WHERE id=? AND status='pending'", (time.time(), oid))
-            if cur.rowcount != 1:
-                c.commit()
-                return None
-            sub, plan = c.execute("SELECT sub, plan FROM pay_orders WHERE id=?", (oid,)).fetchone()
-            _prem_extend(c, sub, _prem_plans().get(plan, {}).get("days", 30))
-            c.commit()
-            return sub
-        finally:
-            c.close()
-
-
-def _prem_verify(oid):
-    """Bankdan sifarişin statusunu özümüz soruşuruq (brauzerə inanmırıq). Ödənilibsə True."""
-    row = dbq("SELECT id, bank_id, status FROM pay_orders WHERE id=?", (oid,), one=True)
-    if not row:
-        return False
-    if row["status"] == "paid":
-        return True
-    if row["status"] != "pending" or not kapital_ready() or not row["bank_id"]:
-        return False
-    try:
-        r = requests.get("%s/api/order/%s" % (_kapital_base(), row["bank_id"]), auth=_kapital_auth(), timeout=15)
-        st = str(r.json().get("order", {}).get("status", ""))
-    except Exception as e:
-        print("[PAY VERIFY ERROR]", repr(e), flush=True)
-        return False
-    if st == "FullyPaid":
-        sub = _prem_grant(oid)
-        if sub:
-            notify_user(sub, "premium")
-        return True
-    if st in ("Declined", "Canceled", "Expired"):
-        dbq("UPDATE pay_orders SET status='failed' WHERE id=? AND status='pending'", (oid,))
-    return False
-
-
-@app.route("/api/premium")
-def api_premium():
-    sub, _ = auth_sub()
-    return _nostore(jsonify(**prem_info(sub), plans=list(_prem_plans().values()), pay=kapital_ready()))
-
-
-@app.route("/api/premium/checkout", methods=["POST"])
-def api_premium_checkout():
-    sub, _ = auth_sub()
-    if not kapital_ready():
-        return jsonify(error="pay_off"), 503
-    if not rate_hit("paychk", sub, 8, 600):
-        abort(429)
-    plan = _prem_plans().get(str((request.get_json(silent=True) or {}).get("plan") or ""))
-    if not plan:
-        abort(400)
-    oid = secrets.token_urlsafe(16)
-    ret = os.environ["SITE_URL"].rstrip("/") + "/api/premium/return?o=" + oid
-    body = {"order": {"typeRid": "Order_SMS", "amount": plan["price"], "currency": "AZN", "language": "az",
-                      "description": "Birlikde Izle Premium - " + plan["label"], "hppRedirectUrl": ret}}
-    try:
-        r = requests.post(_kapital_base() + "/api/order", json=body, auth=_kapital_auth(), timeout=15)
-        o = r.json()["order"]
-        if r.status_code >= 300:
-            raise ValueError("http %s" % r.status_code)
-        bank_id, bank_pw, hpp = str(o["id"]), str(o["password"]), str(o["hppUrl"])
-        host = (urlparse(hpp).hostname or "").lower()
-        if urlparse(hpp).scheme != "https" or not host.endswith(".kapitalbank.az"):
-            raise ValueError("hpp host")   # banka bənzər olmayan ünvana yönləndirmə yoxdur
-    except Exception as e:
-        print("[PAY ERROR]", repr(e), flush=True)
-        return jsonify(error="bank"), 502
-    dbq("INSERT INTO pay_orders(id,sub,plan,amount,bank_id,bank_pw,created) VALUES(?,?,?,?,?,?,?)",
-        (oid, sub, plan["id"], plan["price"], bank_id, bank_pw, time.time()))
-    from urllib.parse import quote
-    return jsonify(url="%s/flex?id=%s&password=%s" % (hpp.rstrip("/"), quote(bank_id), quote(bank_pw)))
-
-
-@app.route("/api/premium/return")
-def api_premium_return():
-    """Bank istifadəçini bura qaytarır. Nəticəni bankdan özümüz yoxlayırıq."""
-    from flask import redirect
-    if not rate_hit("payret", client_ip(), 30, 600):
-        abort(429)
-    ok = _prem_verify(str(request.args.get("o") or "")[:40])
-    return redirect("/?premium=" + ("ok" if ok else "fail"))
-
-
-@app.route("/api/admin/premium/grant", methods=["POST"])
-def admin_premium_grant():
-    admin_guard()
-    d = request.get_json(silent=True) or {}
-    u = norm_username(d.get("username"))
-    try:
-        days = max(0, min(3650, int(d.get("days", 30))))
-    except (TypeError, ValueError):
-        return jsonify(error="days"), 400
-    row = dbq("SELECT sub FROM users WHERE username=?", (u,), one=True) if username_valid(u) else None
-    if not row:
-        return jsonify(error="user"), 404
-    with DBL:
-        c = sqlite3.connect(DB_PATH, timeout=10)
-        try:
-            _prem_extend(c, row["sub"], days)
-            c.commit()
-        finally:
-            c.close()
-    notify_user(row["sub"], "premium")
-    return _nostore(jsonify(ok=True, **prem_info(row["sub"])))
-
-
 # ---- Bəyəndiklərim (video siyahısı) ----
 @app.route("/api/favs")
 def api_favs():
@@ -1265,8 +1070,8 @@ def api_fav_add():
     p = urlparse(url)
     if p.scheme not in ("http", "https") or not p.hostname:
         abort(400)
-    if dbq("SELECT COUNT(*) AS c FROM favs WHERE sub=?", (sub,), one=True)["c"] >= (PREMIUM_FAVS if is_premium(sub) else 200):
-        return jsonify(error="Siyahı doludur (%d)" % (PREMIUM_FAVS if is_premium(sub) else 200)), 400
+    if dbq("SELECT COUNT(*) AS c FROM favs WHERE sub=?", (sub,), one=True)["c"] >= 200:
+        return jsonify(error="Siyahı doludur (200)"), 400
     vid = yt_id(url)
     title = clean_text(d.get("title"), 120) or ((yt_title(vid) if vid else "") or p.hostname)
     thumb = "https://i.ytimg.com/vi/" + vid + "/mqdefault.jpg" if vid else ""
@@ -2002,7 +1807,7 @@ def profile_json(sub):
     uname = u["username"] or ensure_username(sub)
     cr = primary_cred(sub)
     av = dbq("SELECT ts FROM avatars WHERE sub=?", (sub,), one=True)
-    return dict(premium=prem_info(sub), bio=u["bio"] or "", name=u["name"], username=uname, email=cr["email"] if cr else "", badge=is_owner(sub), invites_open=(u["invites_open"] != 0), avatar_visibility=u["avatar_visibility"] or "everyone", last_seen_visibility=u["last_seen_visibility"] or "everyone",
+    return dict(bio=u["bio"] or "", name=u["name"], username=uname, email=cr["email"] if cr else "", badge=is_owner(sub), invites_open=(u["invites_open"] != 0), avatar_visibility=u["avatar_visibility"] or "everyone", last_seen_visibility=u["last_seen_visibility"] or "everyone",
                 has_pw=bool(cr and cr["pw"]),
                 avatar=("/api/avatar/%s?v=%d" % (uname, int(av["ts"]))) if av and uname else "")
 
@@ -3522,7 +3327,7 @@ def api_dm_media():
     kind = str(request.args.get("kind") or "")
     if kind not in ("image", "video", "audio"):
         abort(400)
-    limit = {"image": DM_IMG_MAX, "video": PREMIUM_DM_VIDEO if is_premium(sub) else DM_VIDEO_MAX, "audio": DM_AUDIO_MAX}[kind]
+    limit = {"image": DM_IMG_MAX, "video": DM_VIDEO_MAX, "audio": DM_AUDIO_MAX}[kind]
     size = request.content_length or 0
     if size <= 0:
         abort(411)
