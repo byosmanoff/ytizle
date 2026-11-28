@@ -3594,6 +3594,19 @@ html[lang="en"] #mafia .mchip.me::after{content:"YOU"}
     <button class="pbtn" id="psaveall" style="width:100%;padding:13px;margin-top:6px" disabled>Saxla</button>
     </div>
   </div>
+  <div class="card guest-hide" id="premCard">
+    <h2><i class="fa-solid fa-gem" aria-hidden="true"></i>Premium</h2>
+    <div class="prem-on" id="premOn" hidden><i class="fa-solid fa-gem" aria-hidden="true"></i><span id="premUntil"></span></div>
+    <ul class="prem-list">
+      <li><i class="fa-solid fa-check" aria-hidden="true"></i>Profil şəklində qızıl çərçivə</li>
+      <li><i class="fa-solid fa-check" aria-hidden="true"></i>Bəyəndiklərim siyahısı 1000-ə qədər</li>
+      <li><i class="fa-solid fa-check" aria-hidden="true"></i>Şəxsi mesajda daha böyük video (200 MB-a qədər)</li>
+    </ul>
+    <div class="prem-plans" id="premPlans"></div>
+    <button type="button" class="pbtn" id="premPay" style="width:100%;padding:13px" disabled>Kartla ödə</button>
+    <div class="hint" id="premHint"></div>
+    <div class="prem-sec"><i class="fa-solid fa-lock" aria-hidden="true"></i>Ödəniş Birbank (Kapital Bank) təhlükəsiz səhifəsində aparılır. Kart məlumatların saytımızda saxlanmır.</div>
+  </div>
   <div class="card guest-hide">
     <h2>Gizlilik</h2>
     <div class="fld">
@@ -13827,6 +13840,86 @@ async function callPending(){
 #dchatsh #dcin::placeholder{color:#7fa592}
 #dchatsh #dcin:focus{box-shadow:inset 0 0 0 2px #d4a52e}
 #dchatsh .dcsend{padding:0 20px;border-radius:16px;background:#d4a52e;color:#1b1405;font-weight:800}
+
+/* ---------- Premium ---------- */
+#premCard{background:linear-gradient(160deg,rgba(255,196,107,.13),rgba(232,86,125,.10) 55%,var(--seat));box-shadow:inset 0 0 0 1px rgba(255,196,107,.32)}
+#premCard h2 i{color:var(--amber)}
+#premCard .prem-on{display:flex;align-items:center;gap:10px;padding:10px 12px;margin-bottom:12px;border-radius:12px;background:rgba(255,196,107,.14);color:var(--amber);font-weight:700;font-size:14px}
+#premCard .prem-list{list-style:none;margin:0 0 14px;padding:0;display:flex;flex-direction:column;gap:8px;font-size:14px;color:var(--text)}
+#premCard .prem-list i{color:var(--amber);margin-right:9px;font-size:.9em}
+#premCard .prem-plans{display:flex;gap:10px;margin-bottom:12px}
+#premCard .prem-plan{position:relative;flex:1;display:flex;flex-direction:column;align-items:center;gap:3px;padding:14px 8px 12px;border-radius:14px;background:var(--velvet-2);color:var(--text);box-shadow:inset 0 0 0 1px var(--line)}
+#premCard .prem-plan b{font-size:13px;color:var(--muted);font-weight:700}
+#premCard .prem-plan span{font-size:21px;font-weight:800}
+#premCard .prem-plan.on{box-shadow:inset 0 0 0 2px var(--amber);background:rgba(255,196,107,.10)}
+#premCard .prem-plan em{position:absolute;top:-9px;right:10px;padding:2px 8px;border-radius:999px;background:var(--amber);color:#2b0f26;font-size:11px;font-weight:800;font-style:normal}
+#premCard #premPay{background:linear-gradient(135deg,#ffc46b,#e8567d);color:#2b0f26}
+#premCard #premPay:disabled{opacity:.55}
+#premCard .hint{margin-top:8px}
+#premCard .hint.bad{color:#ff8fa8}
+#premCard .prem-sec{margin-top:10px;font-size:12px;line-height:1.45;color:var(--muted)}
+#premCard .prem-sec i{margin-right:6px}
+#profile[data-prem="1"] #pav{box-shadow:0 0 0 3px var(--amber),0 0 22px rgba(255,196,107,.45)}
 </style>
+<script>
+/* Premium: planlar, status və Birbank ödəniş səhifəsinə yönləndirmə */
+(function(){
+  var PL = [], plan = 'year', busy = false;
+  function $p(id){ return document.getElementById(id); }
+  function hint(t, bad){ var e = $p('premHint'); if(e){ e.textContent = t || ''; e.className = 'hint' + (bad ? ' bad' : ''); } }
+  function fmt(ts){ try{ return new Date(ts * 1000).toLocaleDateString('az', {day: 'numeric', month: 'long', year: 'numeric'}); }catch(e){ return ''; } }
+  function draw(){
+    var box = $p('premPlans'); if(!box) return; box.innerHTML = '';
+    var m = PL.filter(function(x){ return x.id === 'month'; })[0], y = PL.filter(function(x){ return x.id === 'year'; })[0];
+    PL.forEach(function(p){
+      var b = document.createElement('button'); b.type = 'button'; b.className = 'prem-plan' + (p.id === plan ? ' on' : '');
+      var l = document.createElement('b'); l.textContent = p.label;
+      var v = document.createElement('span'); v.textContent = p.price + ' ₼';
+      b.appendChild(l); b.appendChild(v);
+      if(p.id === 'year' && m && y && parseFloat(y.price) < parseFloat(m.price) * 12){
+        var t = document.createElement('em'); t.textContent = '−' + Math.round(100 - 100 * parseFloat(y.price) / (12 * parseFloat(m.price))) + '%'; b.appendChild(t);
+      }
+      b.onclick = function(){ plan = p.id; draw(); };
+      box.appendChild(b);
+    });
+  }
+  async function load(){
+    try{
+      var r = await api('/api/premium'); if(!r.ok) return;
+      var d = await r.json(); PL = d.plans || []; draw();
+      $p('premOn').hidden = !d.active;
+      $p('premUntil').textContent = d.active ? (d.until ? 'Premium aktivdir · ' + fmt(d.until) + '-dək' : 'Premium aktivdir') : '';
+      $p('profile').dataset.prem = d.active ? '1' : '0';
+      $p('premPay').textContent = d.active ? 'Müddəti uzat' : 'Kartla ödə';
+      $p('premPay').disabled = !d.pay || busy;
+      hint(d.pay ? '' : 'Kartla ödəniş tezliklə aktiv olacaq.');
+    }catch(e){}
+  }
+  async function pay(){
+    if(busy) return; busy = true; $p('premPay').disabled = true; hint('Bank səhifəsi açılır...');
+    try{
+      var r = await api('/api/premium/checkout', {method: 'POST', body: JSON.stringify({plan: plan})});
+      var j = {}; try{ j = await r.json(); }catch(e){}
+      if(r.ok && j.url){ location.href = j.url; return; }
+      hint(r.status === 503 ? 'Kartla ödəniş hələ aktiv deyil.' : r.status === 429 ? 'Çox cəhd etdin, bir az gözlə.' : 'Bank cavab vermədi, bir az sonra yenidən yoxla.', true);
+    }catch(e){ hint('Əlaqə xətası. Yenidən yoxla.', true); }
+    busy = false; $p('premPay').disabled = false;
+  }
+  function init(){
+    var pf = $p('profile'), btn = $p('premPay'); if(!pf || !btn) return;
+    btn.onclick = pay;
+    new MutationObserver(function(){ if(!pf.hidden) load(); }).observe(pf, {attributes: true, attributeFilter: ['hidden']});
+    var q = new URLSearchParams(location.search).get('premium');
+    if(q){
+      try{ history.replaceState(null, '', location.pathname); }catch(e){}
+      setTimeout(function(){
+        if(window.wtToast) wtToast(q === 'ok' ? 'Premium aktiv edildi 🎉' : 'Ödəniş tamamlanmadı');
+        if(q === 'ok' && window.loadProfile) loadProfile();
+      }, 1200);
+    }
+  }
+  if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
+})();
+</script>
 </body>
 </html>
