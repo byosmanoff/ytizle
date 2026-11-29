@@ -712,6 +712,9 @@ CREATE TABLE IF NOT EXISTS push_cfg(k TEXT PRIMARY KEY, v TEXT NOT NULL);
                 c.execute("ALTER TABLE users ADD COLUMN avatar_visibility TEXT NOT NULL DEFAULT 'everyone'")
             if "last_seen_visibility" not in ucols:
                 c.execute("ALTER TABLE users ADD COLUMN last_seen_visibility TEXT NOT NULL DEFAULT 'everyone'")
+            if "online_visibility" not in ucols:   # onlayn status son görülmədən ayrıca gizlilik
+                c.execute("ALTER TABLE users ADD COLUMN online_visibility TEXT NOT NULL DEFAULT 'everyone'")
+                c.execute("UPDATE users SET online_visibility=last_seen_visibility")   # köhnə seçim pozulmasın
             
             pcols = [r[1] for r in c.execute("PRAGMA table_info(presence)")]
             if "status" not in pcols:
@@ -1801,13 +1804,13 @@ def is_owner(sub):
 
 
 def profile_json(sub):
-    u = dbq("SELECT name, username, invites_open, bio, avatar_visibility, last_seen_visibility FROM users WHERE sub=?", (sub,), one=True)
+    u = dbq("SELECT name, username, invites_open, bio, avatar_visibility, last_seen_visibility, online_visibility FROM users WHERE sub=?", (sub,), one=True)
     if not u:
         abort(401)
     uname = u["username"] or ensure_username(sub)
     cr = primary_cred(sub)
     av = dbq("SELECT ts FROM avatars WHERE sub=?", (sub,), one=True)
-    return dict(bio=u["bio"] or "", name=u["name"], username=uname, email=cr["email"] if cr else "", badge=is_owner(sub), invites_open=(u["invites_open"] != 0), avatar_visibility=u["avatar_visibility"] or "everyone", last_seen_visibility=u["last_seen_visibility"] or "everyone",
+    return dict(bio=u["bio"] or "", name=u["name"], username=uname, email=cr["email"] if cr else "", badge=is_owner(sub), invites_open=(u["invites_open"] != 0), avatar_visibility=u["avatar_visibility"] or "everyone", last_seen_visibility=u["last_seen_visibility"] or "everyone", online_visibility=u["online_visibility"] or "everyone",
                 has_pw=bool(cr and cr["pw"]),
                 avatar=("/api/avatar/%s?v=%d" % (uname, int(av["ts"]))) if av and uname else "")
 
@@ -2710,15 +2713,24 @@ def _is_blocked_either(a, b):
 
 
 def _presence_info(viewer, target):
-    u = dbq("SELECT last_seen_visibility FROM users WHERE sub=?", (target,), one=True)
+    u = dbq("SELECT last_seen_visibility, online_visibility FROM users WHERE sub=?", (target,), one=True)
     if not u:
         return dict(presence="")
-    visibility = (u["last_seen_visibility"] or "everyone")
-    if visibility == "nobody":
-        return dict(presence="")
-    if visibility == "friends" and viewer != target and _friend_rel(viewer, target) != "friend":
-        return dict(presence="")
+
+    def _allowed(visibility):
+        if viewer == target:
+            return True
+        if visibility == "nobody":
+            return False
+        if visibility == "friends" and _friend_rel(viewer, target) != "friend":
+            return False
+        return True
+
     if viewer != target and _is_blocked_either(viewer, target):
+        return dict(presence="")
+    can_last = _allowed(u["last_seen_visibility"] or "everyone")
+    can_online = _allowed(u["online_visibility"] or "everyone")
+    if not can_last and not can_online:
         return dict(presence="")
     row = dbq("SELECT seen, status FROM presence WHERE sub=?", (target,), one=True)
     if not row:
@@ -2728,8 +2740,13 @@ def _presence_info(viewer, target):
     st = (row["status"] or "").strip()[:40]
     # 90 san: klient hər ~12-20 saniyədən bir presence göndərir
     if age < 90:
-        label = st if st else "Onlayn"
-        return dict(presence=label, online=True, status=st)
+        if can_online:
+            label = st if st else "Onlayn"
+            return dict(presence=label, online=True, status=st)
+        # onlayn gizlidir, son görülmə açıqdır: dəqiq anı göstərmirik
+        return dict(presence="Son görülmə: bu yaxınlarda", online=False, status="")
+    if not can_last:
+        return dict(presence="")
     if age < 3600:
         label = f"Son görülmə: {max(1, age // 60)} dəq. əvvəl"
     elif age < 86400:
@@ -2758,6 +2775,16 @@ def api_settings_last_seen_visibility():
         abort(400)
     dbq("UPDATE users SET last_seen_visibility=? WHERE sub=?", (value, sub))
     return jsonify(ok=True, last_seen_visibility=value)
+
+
+@app.route("/api/settings/online-visibility", methods=["POST"])
+def api_settings_online_visibility():
+    sub, _ = auth_sub()
+    value = str((request.get_json(silent=True) or {}).get("visibility") or "everyone")
+    if value not in ("everyone", "friends", "nobody"):
+        abort(400)
+    dbq("UPDATE users SET online_visibility=? WHERE sub=?", (value, sub))
+    return jsonify(ok=True, online_visibility=value)
 
 
 @app.route("/api/blocks")
