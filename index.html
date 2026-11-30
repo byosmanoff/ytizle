@@ -1713,8 +1713,25 @@ body:not(.mob) #rolebox,body:not(.mob) #planbox,body:not(.mob) #dlgbox{backgroun
 body.guest-mode #friendsCard,
 body.guest-mode #dmCard,
 body.guest-mode #plansCard,
-body.guest-mode #statsCard,
-body.guest-mode #tabbar [data-go="friends"]{opacity:.45;pointer-events:none}
+body.guest-mode #statsCard{opacity:.45;pointer-events:none}
+body.guest-mode #fseg{display:none}
+#friendLock{display:none;text-align:center}
+body.guest-mode #friendLock{display:block}
+#friendLock .fl-ic{font-size:30px;margin-bottom:8px;opacity:.9}
+#friendLock .gh{color:var(--muted);font-size:13.5px;line-height:1.4;margin:0 0 14px}
+#friendLock .gbtns{display:flex;flex-direction:column;gap:10px}
+#friendLock .gbtns .pbtn{width:100%;padding:13px}
+#friendLock .gbtns .pbtn.alt{background:var(--seat);color:var(--text);box-shadow:inset 0 0 0 1px var(--line)}
+body.guest-mode #tabbar [data-go="friends"] .tp,
+body.guest-mode #tabCreate{position:relative}
+body.guest-mode #tabbar [data-go="friends"] .tp::after,
+body.guest-mode #tabCreate::after,
+body.guest-mode #create::after,
+body.guest-mode #enter::after{content:"\f023";font-family:"Font Awesome 6 Free","Font Awesome 5 Free",sans-serif;font-weight:900;font-size:.8em}
+body.guest-mode #tabbar [data-go="friends"] .tp::after,
+body.guest-mode #tabCreate::after{position:absolute;right:-6px;bottom:-4px;font-size:11px;width:17px;height:17px;border-radius:50%;background:#1a0f22;color:#fff;display:flex;align-items:center;justify-content:center;pointer-events:none}
+body.guest-mode #create::after,body.guest-mode #enter::after{margin-left:8px}
+body.guest-mode #create,body.guest-mode #enter,body.guest-mode #codein{opacity:.6}
 body.guest-mode #logout{display:none}
 body.guest-mode .guest-hide{display:none!important}
 body.guest-mode .guest-only{display:block!important}
@@ -3442,6 +3459,16 @@ html[lang="en"] #mafia .mchip.me::after{content:"YOU"}
     <div class="wbars" id="wbars"></div>
     <div class="wlab" id="wlab"></div>
     <div class="wmini" id="wmini"></div>
+  </div>
+  <div class="card" id="friendLock">
+    <div class="fl-ic"><i class="fa-solid fa-lock" aria-hidden="true"></i></div>
+    <h2>Dostlar bağlıdır</h2>
+    <p class="gh">Qonaq rejimində dostlar və mesajlar yoxdur. Açmaq üçün hesabla davam et.</p>
+    <div class="gbtns">
+      <button type="button" class="pbtn" id="friendLockGoogle">Google ilə davam et</button>
+      <button type="button" class="pbtn alt" id="friendLockReg">Qeydiyyatdan keç</button>
+      <button type="button" class="plink" id="friendLockLogin">Artıq hesabım var — daxil ol</button>
+    </div>
   </div>
   <div class="seg subseg" id="fseg" data-t="friends" role="group" aria-label="Dostlar və mesajlar"><button type="button" data-sub="friends" class="on">Dostlar</button><button type="button" data-sub="dms">Mesajlar</button></div>
   <div class="card" id="friendsCard" data-s="friends">
@@ -5887,12 +5914,14 @@ $('codein').addEventListener('input', () => {
 });
 function enterByCode(){
   if(joinBusy) return;
+  if(window.wtIsGuest && window.wtIsGuest()){ window.wtToast('Qonaq rejimində otağa qoşulmaq olmur. Hesabla daxil ol.', 3200); return; }
   const c = codeVal();
   if(!c){ joinMsg('Otaq kodunu yaz'); flagBad(['codein']); return; }
   enterRoom(c, false);
 }
 function createByName(){
   if(joinBusy) return;
+  if(window.wtIsGuest && window.wtIsGuest()){ window.wtToast('Qonaq rejimində otaq açmaq olmur. Hesabla daxil ol.', 3200); return; }
   if(codeVal()){
     joinMsg('Kod yazılıb, "Otaq aç" bağlıdır. Girmək üçün "Kodla gir" bas, yeni otaq üçün kodu sil.');
     flagBad(['codein']); return;
@@ -6046,6 +6075,13 @@ document.addEventListener('click', function(e){
 window.wtIsGuest = function(){
   try{ return !token && localStorage.getItem('wt_guest') === '1'; }catch(e){ return false; }
 };
+document.addEventListener('click', function(e){
+  var t = e.target && e.target.closest && e.target.closest('#tabCreate,#create,#enter');
+  if(t && window.wtIsGuest && window.wtIsGuest()){
+    e.preventDefault(); e.stopImmediatePropagation();
+    window.wtToast('Qonaq rejimində otaq açmaq və qoşulmaq olmur. Hesabla daxil ol.', 3200);
+  }
+}, true);
 window.wtSetGuest = function(on, name){
   try{
     if(on){
@@ -6070,7 +6106,7 @@ function wtGuestEnter(){
   myName = nm;
   try{ localStorage.removeItem('wt_gtok'); wtGuestEnsure(true).catch(function(){}); }catch(e){}
   showMenu();
-  try{ window.wtToast('Qonaq rejimindəsən — otaq aça və oyun oynaya bilərsən', 3500); }catch(e){}
+  try{ window.wtToast('Qonaq rejimindəsən — yalnız oyun oynaya bilərsən', 3500); }catch(e){}
 }
 (function(){
   try{
@@ -6117,6 +6153,9 @@ function wtBindGuestAuth(){
   bind('setGuestGoogle', 'google');
   bind('setGuestReg', 'reg');
   bind('setGuestLogin', 'login');
+  bind('friendLockGoogle', 'google');
+  bind('friendLockReg', 'reg');
+  bind('friendLockLogin', 'login');
 }
 wtBindGuestAuth();
 
