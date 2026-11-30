@@ -3279,7 +3279,7 @@ html[lang="en"] #mafia .mchip.me::after{content:"YOU"}
           <div class="or">və ya</div>
           <input id="guestName" placeholder="Adın (qonaq)" maxlength="20" autocomplete="nickname">
           <button type="button" id="guestGo" onclick="try{wtGuestEnter()}catch(e){console&&console.error(e)}">Qonaq kimi davam et</button>
-          <p class="ghint">Hesab olmadan otağa girə və oyun oynaya bilərsən. Dostlar və mesajlar üçün giriş lazımdır.</p>
+          <p class="ghint">Hesab olmadan yalnız oyun oynaya bilərsən. Dostlar, mesajlar və otaqlar üçün giriş lazımdır.</p>
         </div>
         <p class="note"><i class="fa-solid fa-lock" aria-hidden="true"></i> E-poçtun yalnız hesabı təsdiq etmək və şifrəni bərpa etmək üçün saxlanır. Google və e-poçt eyni ünvanla bir hesab olur. Şifrən şifrələnmiş saxlanır.</p>
       </div>
@@ -5914,14 +5914,14 @@ $('codein').addEventListener('input', () => {
 });
 function enterByCode(){
   if(joinBusy) return;
-  if(window.wtIsGuest && window.wtIsGuest()){ window.wtToast('Qonaq rejimində otağa qoşulmaq olmur. Hesabla daxil ol.', 3200); return; }
+  if(window.wtIsGuest && window.wtIsGuest()){ window.wtToast(window.wtT('Qonaq rejimində otağa qoşulmaq olmur. Hesabla daxil ol.'), 3200); return; }
   const c = codeVal();
   if(!c){ joinMsg('Otaq kodunu yaz'); flagBad(['codein']); return; }
   enterRoom(c, false);
 }
 function createByName(){
   if(joinBusy) return;
-  if(window.wtIsGuest && window.wtIsGuest()){ window.wtToast('Qonaq rejimində otaq açmaq olmur. Hesabla daxil ol.', 3200); return; }
+  if(window.wtIsGuest && window.wtIsGuest()){ window.wtToast(window.wtT('Qonaq rejimində otaq açmaq olmur. Hesabla daxil ol.'), 3200); return; }
   if(codeVal()){
     joinMsg('Kod yazılıb, "Otaq aç" bağlıdır. Girmək üçün "Kodla gir" bas, yeni otaq üçün kodu sil.');
     flagBad(['codein']); return;
@@ -6079,7 +6079,7 @@ document.addEventListener('click', function(e){
   var t = e.target && e.target.closest && e.target.closest('#tabCreate,#create,#enter');
   if(t && window.wtIsGuest && window.wtIsGuest()){
     e.preventDefault(); e.stopImmediatePropagation();
-    window.wtToast('Qonaq rejimində otaq açmaq və qoşulmaq olmur. Hesabla daxil ol.', 3200);
+    window.wtToast(window.wtT('Qonaq rejimində otaq açmaq və qoşulmaq olmur. Hesabla daxil ol.'), 3200);
   }
 }, true);
 window.wtSetGuest = function(on, name){
@@ -6106,7 +6106,7 @@ function wtGuestEnter(){
   myName = nm;
   try{ localStorage.removeItem('wt_gtok'); wtGuestEnsure(true).catch(function(){}); }catch(e){}
   showMenu();
-  try{ window.wtToast('Qonaq rejimindəsən — yalnız oyun oynaya bilərsən', 3500); }catch(e){}
+  try{ window.wtToast(window.wtT('Qonaq rejimindəsən — yalnız oyun oynaya bilərsən'), 3500); }catch(e){}
 }
 (function(){
   try{
@@ -8373,6 +8373,18 @@ boot();
     'Kodu dostlarına göndər:': ['Kodu arkadaşlarına gönder:', 'Send this code to your friends:']
   }; Object.keys(E).forEach(function(k){ D[k] = E[k]; }); })();
   D['Qonaq rejimindəsən — otaq aça və oyun oynaya bilərsən'] = ['Misafir moddasın — oda açabilir ve oyun oynayabilirsin', "You're in guest mode — you can open rooms and play games"];
+  (function(){ var G = {
+    'Dostlar bağlıdır': ['Arkadaşlar kilitli', 'Friends are locked'],
+    'Qonaq rejimində dostlar və mesajlar yoxdur. Açmaq üçün hesabla davam et.': ['Misafir modunda arkadaşlar ve mesajlar yok. Açmak için hesapla devam et.', 'Friends and messages are not available in guest mode. Continue with an account to unlock them.'],
+    'Google ilə davam et': ['Google ile devam et', 'Continue with Google'],
+    'Qeydiyyatdan keç': ['Kayıt ol', 'Sign up'],
+    'Artıq hesabım var — daxil ol': ['Zaten hesabım var — giriş yap', 'I already have an account — log in'],
+    'Qonaq rejimindəsən — yalnız oyun oynaya bilərsən': ['Misafir moddasın — sadece oyun oynayabilirsin', "You're in guest mode — you can only play games"],
+    'Qonaq rejimində otağa qoşulmaq olmur. Hesabla daxil ol.': ['Misafir modunda odaya katılamazsın. Hesapla giriş yap.', "You can't join a room in guest mode. Log in with an account."],
+    'Qonaq rejimində otaq açmaq olmur. Hesabla daxil ol.': ['Misafir modunda oda açamazsın. Hesapla giriş yap.', "You can't create a room in guest mode. Log in with an account."],
+    'Qonaq rejimində otaq açmaq və qoşulmaq olmur. Hesabla daxil ol.': ['Misafir modunda oda açılamaz ve odaya katılınamaz. Hesapla giriş yap.', "Creating or joining rooms isn't available in guest mode. Log in with an account."],
+    'Hesab olmadan yalnız oyun oynaya bilərsən. Dostlar, mesajlar və otaqlar üçün giriş lazımdır.': ['Hesap olmadan sadece oyun oynayabilirsin. Arkadaşlar, mesajlar ve odalar için giriş gerekir.', 'Without an account you can only play games. Friends, messages and rooms need a login.']
+  }; Object.keys(G).forEach(function(k){ D[k] = G[k]; }); })();
   D['Əlaqə kəsildi, yenidən cəhd...'] = ['Bağlantı koptu, yeniden deneniyor...', 'Connection lost, retrying...'];
   D['Yenidən qoşuldu'] = ['Yeniden bağlandı', 'Reconnected'];
   D['İnternet yoxdur...'] = ['İnternet yok...', 'No internet...'];
