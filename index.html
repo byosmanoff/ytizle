@@ -1714,7 +1714,7 @@ body.guest-mode #friendsCard,
 body.guest-mode #dmCard,
 body.guest-mode #plansCard,
 body.guest-mode #statsCard{opacity:.45;pointer-events:none}
-body.guest-mode #fseg{display:none}
+body.guest-mode #fseg,body.guest-mode #friendsCard,body.guest-mode #dmCard{display:none!important}
 #friendLock{display:none;text-align:center}
 body.guest-mode #friendLock{display:block}
 #friendLock .fl-ic{font-size:30px;margin-bottom:8px;opacity:.9}
@@ -3460,7 +3460,7 @@ html[lang="en"] #mafia .mchip.me::after{content:"YOU"}
     <div class="wlab" id="wlab"></div>
     <div class="wmini" id="wmini"></div>
   </div>
-  <div class="card" id="friendLock">
+  <div class="card" id="friendLock" data-t="friends">
     <div class="fl-ic"><i class="fa-solid fa-lock" aria-hidden="true"></i></div>
     <h2>Dostlar bağlıdır</h2>
     <p class="gh">Qonaq rejimində dostlar və mesajlar yoxdur. Açmaq üçün hesabla davam et.</p>
