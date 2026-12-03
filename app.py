@@ -1244,6 +1244,7 @@ def admin_backup_restore():
         except OSError:
             pass
     init_extra()
+    init_dm_files()
     return jsonify(ok=True)
 
 
@@ -2953,9 +2954,40 @@ DM_VIDEO_MAX = int(os.environ.get("DM_VIDEO_MB", "40")) * 1024 * 1024
 # UPLOAD_DIR hər başlanğıcda silinir, ona görə DM faylları bazanın yanında (daimi diskdə) saxlanır
 DM_MEDIA_DIR = os.environ.get("DM_MEDIA_DIR", os.path.join(os.path.dirname(DB_PATH) or HERE, "dm_media"))
 os.makedirs(DM_MEDIA_DIR, exist_ok=True)
+
+
+def init_dm_files():
+    """DM mediası da bazanın içində (BLOB) saxlanır: bütün data tək wt.db faylındadır.
+    Köhnə dm_media/ qovluğundakı fayllar bir dəfə bazaya köçürülür və sonra silinir."""
+    with DBL:
+        c = sqlite3.connect(DB_PATH, timeout=30)
+        try:
+            c.execute("CREATE TABLE IF NOT EXISTS dm_files(name TEXT PRIMARY KEY, size INTEGER NOT NULL, data BLOB NOT NULL, ts REAL NOT NULL)")
+            c.commit()
+            try:
+                names = os.listdir(DM_MEDIA_DIR)
+            except OSError:
+                names = []
+            for n in names:
+                if not re.fullmatch(r"[0-9a-f]{32}\.[a-z0-9]{3,4}", n):
+                    continue
+                p = os.path.join(DM_MEDIA_DIR, n)
+                try:
+                    with open(p, "rb") as f:
+                        b = f.read()
+                    c.execute("INSERT OR IGNORE INTO dm_files(name,size,data,ts) VALUES(?,?,?,?)", (n, len(b), b, os.path.getmtime(p)))
+                    c.commit()
+                    os.remove(p)
+                except Exception:
+                    c.rollback()
+        finally:
+            c.close()
+
+
 DM_MIME = {".jpg": "image/jpeg", ".png": "image/png", ".gif": "image/gif", ".webp": "image/webp",
            ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
            ".weba": "audio/webm", ".ogg": "audio/ogg", ".m4a": "audio/mp4", ".mp3": "audio/mpeg", ".wav": "audio/wav"}
+init_dm_files()
 DM_COLS = "id, from_sub, text, ts, read, delivered, kind, media, dur, reply_to, edited"
 DM_REACTS = ("\u2764\ufe0f", "\U0001F602", "\U0001F62E", "\U0001F62D", "\U0001F44D", "\U0001F525", "\U0001F44F")
 
@@ -3269,10 +3301,7 @@ def api_dm_delete():
     if r["media"]:   # media faylını da sil (başqa mesaj eyni fayla istinad etmirsə)
         name = os.path.basename(str(r["media"]))
         if re.fullmatch(r"[0-9a-f]{32}\.[a-z0-9]{3,4}", name) and not dbq("SELECT 1 FROM dm WHERE media=?", (name,), one=True):
-            try:
-                os.remove(os.path.join(DM_MEDIA_DIR, name))
-            except OSError:
-                pass
+            dbq("DELETE FROM dm_files WHERE name=?", (name,))
     return jsonify(ok=True)
 
 
@@ -3369,32 +3398,24 @@ def api_dm_media():
         dur = max(0, min(3600, int(float(request.args.get("dur") or 0))))
     except ValueError:
         dur = 0
-    tmp = os.path.join(DM_MEDIA_DIR, "tmp-" + secrets.token_hex(8))
-    got, head = 0, b""
+    buf = bytearray()
     try:
-        with open(tmp, "wb") as f:
-            while True:
-                chunk = request.stream.read(256 * 1024)
-                if not chunk:
-                    break
-                if len(head) < 16:
-                    head += chunk[:16 - len(head)]
-                got += len(chunk)
-                if got > limit:
-                    raise ValueError("big")
-                f.write(chunk)
-        ext = _dm_sniff(head, kind) if got == size else None
+        while True:
+            chunk = request.stream.read(256 * 1024)
+            if not chunk:
+                break
+            buf += chunk
+            if len(buf) > limit:
+                raise ValueError("big")
+        ext = _dm_sniff(bytes(buf[:16]), kind) if len(buf) == size else None
         if not ext:
-            os.remove(tmp)
             return jsonify(error="Bu format dəstəklənmir"), 415
         name = secrets.token_hex(16) + ext
-        os.replace(tmp, os.path.join(DM_MEDIA_DIR, name))
+        dbq("INSERT INTO dm_files(name,size,data,ts) VALUES(?,?,?,?)", (name, len(buf), bytes(buf), time.time()))
     except Exception:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
         return jsonify(error="Yükləmə alınmadı"), 400
+    finally:
+        del buf
     row = _dm_insert(sub, other, "", kind, name, dur)
     idn = ident_for(tok)
     notify_user(other, "dm", payload=dict(u=idn["username"]), push=_dm_push(other, sub, idn, _dm_preview(kind, "")))
@@ -3406,7 +3427,38 @@ def serve_dm_media(name):
     m = re.fullmatch(r"[0-9a-f]{32}(\.[a-z0-9]{3,4})", name)
     if not m or m.group(1) not in DM_MIME:
         abort(404)
-    resp = send_from_directory(DM_MEDIA_DIR, name, conditional=True, mimetype=DM_MIME[m.group(1)])   # Range: video/səs irəli-geri çəkilir
+    row = dbq("SELECT size FROM dm_files WHERE name=?", (name,), one=True)
+    if not row:
+        abort(404)
+    total = int(row["size"])
+    start, end, code = 0, total - 1, 200
+    rg = re.fullmatch(r"bytes=(\d*)-(\d*)", request.headers.get("Range", "").strip())
+    if rg and (rg.group(1) or rg.group(2)):
+        if rg.group(1):
+            start = int(rg.group(1))
+            if rg.group(2):
+                end = min(end, int(rg.group(2)))
+        else:   # bytes=-N: sondan N bayt
+            start = max(0, total - int(rg.group(2)))
+        if start > end or start >= total:
+            return Response(status=416, headers={"Content-Range": "bytes */%d" % total})
+        code = 206
+
+    def gen():
+        pos = start
+        while pos <= end:
+            n = min(1024 * 1024, end - pos + 1)
+            r = dbq("SELECT substr(data, ?, ?) AS d FROM dm_files WHERE name=?", (pos + 1, n, name), one=True)
+            if not r or not r["d"]:
+                break
+            yield bytes(r["d"])
+            pos += n
+
+    resp = Response(gen(), status=code, mimetype=DM_MIME[m.group(1)])
+    resp.headers["Content-Length"] = str(end - start + 1)
+    resp.headers["Accept-Ranges"] = "bytes"
+    if code == 206:
+        resp.headers["Content-Range"] = "bytes %d-%d/%d" % (start, end, total)
     resp.headers["Cache-Control"] = "private, max-age=86400"
     resp.headers["X-Content-Type-Options"] = "nosniff"
     return resp
