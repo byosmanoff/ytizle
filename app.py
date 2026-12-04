@@ -1101,6 +1101,14 @@ RL_SKIP = ("/poll", "/stream", "/presence", "/check", "/api/gvoice", "/api/domin
 
 @app.before_request
 def rate_limit_gate():
+    ip = client_ip()
+    # Ümumi IP-başına limit — BÜTÜN yollara tətbiq olunur ("/" və statik fayllar daxil).
+    # Aşağıdakı /api/ qaydaları bunu əvəz etmir, çünki "/" onlara heç çatmırdı (flood zamanı
+    # elə buradan keçirdi). Adi istifadəçi üçün bu limit hiss olunmaz (10 saniyədə 150 sorğu
+    # = saniyədə 15 — normal brauzinq bundan qat-qat azdır), amma tək IP-dən gələn kütləvi
+    # floodu erkən, ucuz (yalnız dict-lookup) şəkildə kəsir.
+    if not rate_hit("rl:global", ip, 150, 10):
+        return jsonify(error="Çox sorğu. Bir az gözlə."), 429
     p = request.path
     if not p.startswith("/api/"):
         return None
