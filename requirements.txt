@@ -5,3 +5,4 @@ dnspython
 disposable-email-domains
 cryptography
 gevent
+packaging
