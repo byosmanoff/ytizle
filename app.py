@@ -700,6 +700,9 @@ CREATE INDEX IF NOT EXISTS reports_ts ON reports(status, ts);
 CREATE TABLE IF NOT EXISTS push_subs(endpoint TEXT PRIMARY KEY, sub TEXT NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL, ts REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS push_subs_sub ON push_subs(sub);
 CREATE TABLE IF NOT EXISTS push_cfg(k TEXT PRIMARY KEY, v TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS admin_audit(id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL,
+  action TEXT NOT NULL, detail TEXT, ip TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS admin_audit_ts ON admin_audit(ts);
 """)
             ucols = [r[1] for r in c.execute("PRAGMA table_info(users)")]
             if "username" not in ucols:   # köhnə baza: istifadəçi adı sonradan avtomatik verilir
@@ -1212,12 +1215,14 @@ def admin_backup_download():
     if name:
         if name not in list_backups():
             abort(404)
+        audit("backup_download", name)
         return send_file(os.path.join(BACKUP_DIR, name), as_attachment=True, download_name=name)
     tmp = os.path.join(BACKUP_DIR, "tmp-dl.db")
     os.makedirs(BACKUP_DIR, exist_ok=True)
     if os.path.exists(tmp):
         os.remove(tmp)
     make_backup(tmp)
+    audit("backup_download", "snapshot")
     resp = send_file(tmp, as_attachment=True, download_name=time.strftime("wt-%Y%m%d-%H%M%S.db", time.gmtime()))
     return resp
 
@@ -1253,6 +1258,7 @@ def admin_backup_restore():
             pass
     init_extra()
     init_dm_files()
+    audit("backup_restore", f.filename or "")
     return jsonify(ok=True)
 
 
@@ -2096,6 +2102,25 @@ def remember_avatar_viewer(response):
     h.setdefault("Permissions-Policy", "geolocation=(), payment=(), usb=()")
     if request.is_secure or request.headers.get("X-Forwarded-Proto", "") == "https":
         h.setdefault("Strict-Transport-Security", "max-age=31536000")
+    # Saytın əsas səhifələri üçün CSP (proxy görünüşü öz sandbox CSP-sini saxlayır, üstünə yazılmır).
+    # index.html-də çoxlu inline <script> və onclick= işləndiyi üçün 'unsafe-inline' hələlik
+    # saxlanılıb (bax: akt, bölmə 3.2) — bu, uzaqdan skript yükləməni (başqa domenlər) əngəlləyir,
+    # amma səhifənin öz içindəki XSS-i tam kəsmir. Tam qorunma üçün nonce-a keçid lazımdır.
+    h.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; "
+        "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://www.youtube.com "
+        "https://accounts.google.com; "
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com; "
+        "font-src 'self' https://fonts.gstatic.com https://cdnjs.cloudflare.com; "
+        "img-src 'self' data: blob: https://i.ytimg.com; "
+        "media-src 'self' blob:; "
+        "connect-src 'self' https://accounts.google.com; "
+        "frame-src https://www.youtube.com https://www.youtube-nocookie.com https://accounts.google.com; "
+        "frame-ancestors 'self'; "
+        "object-src 'none'; "
+        "base-uri 'self'"
+    )
     return response
 
 
@@ -2444,6 +2469,7 @@ def admin_broadcast():
     n = dbq("SELECT COUNT(*) FROM push_subs", (), one=True)[0]
     payload = dict(title=title, body=body, tag="broadcast-" + str(int(time.time())), url="/", force=True)
     threading.Thread(target=push_broadcast, args=(payload,), daemon=True).start()
+    audit("broadcast", title)
     return _nostore(jsonify(ok=True, devices=n))
 
 
@@ -4440,6 +4466,16 @@ def log_login(kind, email, ok):
         pass   # jurnal xətası girişi pozmasın
 
 
+def audit(action, detail=""):
+    """Həssas admin əməliyyatlarını qeyd et (kim nə vaxt nə etdi). Heç vaxt parol/kart kimi
+    məxfi dəyəri detail-ə yazma — yalnız hadisənin növünü və ya id-ni."""
+    try:
+        dbq("INSERT INTO admin_audit(ts,action,detail,ip) VALUES(?,?,?,?)",
+            (time.time(), str(action)[:60], str(detail or "")[:300], client_ip()))
+    except Exception:
+        pass   # audit xətası əsas əməliyyatı pozmasın
+
+
 def log_visit():
     try:
         ip = client_ip()
@@ -4589,15 +4625,26 @@ def admin_reports():
 def admin_report_resolve():
     admin_guard()
     d = request.get_json(silent=True) or {}
-    dbq("UPDATE reports SET status=? WHERE id=?", (0 if d.get("reopen") else 1, int(d.get("id") or 0)))
+    rid = int(d.get("id") or 0)
+    dbq("UPDATE reports SET status=? WHERE id=?", (0 if d.get("reopen") else 1, rid))
+    audit("report_reopen" if d.get("reopen") else "report_resolve", "id=%d" % rid)
     return _nostore(jsonify(ok=True))
 
 
 @app.route("/api/admin/report/delete", methods=["POST"])
 def admin_report_delete():
     admin_guard()
-    dbq("DELETE FROM reports WHERE id=?", (int((request.get_json(silent=True) or {}).get("id") or 0),))
+    rid = int((request.get_json(silent=True) or {}).get("id") or 0)
+    dbq("DELETE FROM reports WHERE id=?", (rid,))
+    audit("report_delete", "id=%d" % rid)
     return _nostore(jsonify(ok=True))
+
+
+@app.route("/api/admin/audit")
+def admin_audit_view():
+    admin_guard()
+    rows = dbq("SELECT ts, action, detail, ip FROM admin_audit ORDER BY ts DESC LIMIT 300", many=True)
+    return _nostore(jsonify(items=[dict(ts=r["ts"], action=r["action"], detail=r["detail"] or "", ip=r["ip"]) for r in rows]))
 
 
 @app.route("/api/admin/bans")
@@ -4617,6 +4664,7 @@ def admin_ban():
     # Öz IP-ni bloklamaq üçün icazə verilir (admin giriş etmiş olduqda ban tətbiq olunmur).
     dbq("INSERT OR REPLACE INTO ip_bans(ip,note,ts) VALUES(?,?,?)", (ip, clean_text(d.get("note"), 100), time.time()))
     ban_map(force=True)
+    audit("ip_ban", ip)
     return _nostore(jsonify(ok=True, ip=ip))
 
 
@@ -4628,6 +4676,7 @@ def admin_unban():
         return jsonify(error="format"), 400
     dbq("DELETE FROM ip_bans WHERE ip=?", (ip,))
     ban_map(force=True)
+    audit("ip_unban", ip)
     return _nostore(jsonify(ok=True))
 
 
